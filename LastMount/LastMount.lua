@@ -5,6 +5,8 @@ local db
 
 -- Runtime state
 local lastMountID
+local lastFlyingMountID
+local lastGroundMountID
 local fallbackMountID
 local blacklist
 local mountButton
@@ -19,8 +21,22 @@ local COMPANION_THROTTLE = 0.5
 
 local DB_DEFAULTS = {
     lastMountID = nil,
+    lastFlyingMountID = nil,
+    lastGroundMountID = nil,
     fallbackMountID = nil,
     blacklist = {},
+}
+
+-- mountTypeIDs that can fly (5th return of C_MountJournal.GetMountInfoExtraByID).
+-- Everything else (230 ground, 231/232/254/269 aquatic, 241/284/398/407/408/412)
+-- is treated as ground here. New flying types Blizzard adds must be appended.
+local FLYING_MOUNT_TYPES = {
+    [242] = true, -- Swift Spectral Gryphon (hidden)
+    [247] = true, -- Red Flying Cloud
+    [248] = true, -- most steady-flight mounts
+    [402] = true, -- skyriding only
+    [424] = true, -- skyriding + steady flight (majority post-TWW)
+    [436] = true, -- flying + aquatic (Wondrous Wavewhisker)
 }
 
 local function InitDB()
@@ -37,6 +53,8 @@ local function InitDB()
     end
     db = LastMountDB
     lastMountID = db.lastMountID
+    lastFlyingMountID = db.lastFlyingMountID
+    lastGroundMountID = db.lastGroundMountID
     fallbackMountID = db.fallbackMountID
     blacklist = db.blacklist
 end
@@ -68,17 +86,52 @@ local function BuildMountSpellLookup()
     end
 end
 
+local function IsFlyingMount(mountID)
+    local _, _, _, _, mountTypeID = C_MountJournal.GetMountInfoExtraByID(mountID)
+    return mountTypeID ~= nil and FLYING_MOUNT_TYPES[mountTypeID] == true
+end
+
+-- Single save path for both detection events: blacklist and isCollected are
+-- checked once, then the overall slot plus the flying OR ground slot update.
+local function SaveLastMount(mountID)
+    if blacklist and blacklist[mountID] then return end
+    local _, _, _, _, _, _, _, _, _, _, isCollected = C_MountJournal.GetMountInfoByID(mountID)
+    if not isCollected then return end
+    lastMountID = mountID
+    db.lastMountID = mountID
+    if IsFlyingMount(mountID) then
+        lastFlyingMountID = mountID
+        db.lastFlyingMountID = mountID
+    else
+        lastGroundMountID = mountID
+        db.lastGroundMountID = mountID
+    end
+end
+
+-- Evict a mount from all tracked slots (used when it gets blacklisted).
+-- Deliberately leaves fallbackMountID alone: fallback is an explicit user choice.
+local function ClearTrackedMount(mountID)
+    if lastMountID == mountID then
+        lastMountID = nil
+        db.lastMountID = nil
+    end
+    if lastFlyingMountID == mountID then
+        lastFlyingMountID = nil
+        db.lastFlyingMountID = nil
+    end
+    if lastGroundMountID == mountID then
+        lastGroundMountID = nil
+        db.lastGroundMountID = nil
+    end
+end
+
 local function OnSpellcastSucceeded(unit, _, spellID)
     -- Unit is always "player" (filtered via RegisterUnitEvent)
     if UnitIsDeadOrGhost("player") then return end
     BuildMountSpellLookup()
     local mountID = spellToMount[spellID]
     if mountID then
-        if blacklist and blacklist[mountID] then return end
-        local _, _, _, _, _, _, _, _, _, _, isCollected = C_MountJournal.GetMountInfoByID(mountID)
-        if not isCollected then return end
-        lastMountID = mountID
-        db.lastMountID = mountID
+        SaveLastMount(mountID)
     end
 end
 
@@ -94,9 +147,7 @@ local function OnCompanionUpdate()
         if not IsMounted() then return end
         local mountID = FindActiveMount()
         if mountID then
-            if blacklist and blacklist[mountID] then return end
-            lastMountID = mountID
-            db.lastMountID = mountID
+            SaveLastMount(mountID)
         end
     end)
 end
@@ -104,6 +155,15 @@ end
 ---------------------------------------------------------------------------
 -- Mount Button
 ---------------------------------------------------------------------------
+
+-- Steady flight OR skyriding. IsAdvancedFlyableArea() returns true indoors, so
+-- it is gated on IsOutdoors(); IsFlyableArea() needs no such guard because the
+-- game blocks mounting indoors anyway. No riding-skill check: a flying mount
+-- summoned by a non-flyer simply walks.
+local function CanFlyHere()
+    if IsFlyableArea() then return true end
+    return IsAdvancedFlyableArea() and IsOutdoors()
+end
 
 local function CreateMountButton()
     mountButton = CreateFrame("Button", "LastMountButton", UIParent)
@@ -116,7 +176,12 @@ local function CreateMountButton()
             return
         end
 
-        local id = lastMountID or fallbackMountID or 0
+        local id
+        if CanFlyHere() then
+            id = lastFlyingMountID or fallbackMountID or lastMountID or 0
+        else
+            id = lastGroundMountID or fallbackMountID or lastMountID or 0
+        end
         C_MountJournal.SummonByID(id)
     end)
 end
@@ -139,6 +204,8 @@ end
 
 local function ShowStatus()
     local lastName = GetMountName(lastMountID)
+    local flyName = GetMountName(lastFlyingMountID)
+    local groundName = GetMountName(lastGroundMountID)
     local fbName = GetMountName(fallbackMountID)
 
     print("|cff00ccffLastMount|r status:")
@@ -146,6 +213,16 @@ local function ShowStatus()
         print("  Last mount: |cff00ff00" .. lastName .. "|r (ID: " .. (GetMountSpellID(lastMountID) or "?") .. ")")
     else
         print("  Last mount: |cff888888none|r")
+    end
+    if flyName then
+        print("  Last flying: |cff00ff00" .. flyName .. "|r (ID: " .. (GetMountSpellID(lastFlyingMountID) or "?") .. ")")
+    else
+        print("  Last flying: |cff888888none|r")
+    end
+    if groundName then
+        print("  Last ground: |cff00ff00" .. groundName .. "|r (ID: " .. (GetMountSpellID(lastGroundMountID) or "?") .. ")")
+    else
+        print("  Last ground: |cff888888none|r")
     end
     if fbName then
         print("  Fallback: |cff00ff00" .. fbName .. "|r (ID: " .. (GetMountSpellID(fallbackMountID) or "?") .. ")")
@@ -226,6 +303,7 @@ local function AddToBlacklist(input)
         return
     end
     blacklist[mountID] = true
+    ClearTrackedMount(mountID)
     print("|cff00ccffLastMount|r: Added |cff00ff00" .. GetMountName(mountID) .. "|r to blacklist.")
 end
 
@@ -319,19 +397,36 @@ end
 ---------------------------------------------------------------------------
 
 local function ValidateStoredMounts()
-    if lastMountID then
-        local name, _, _, _, _, _, _, _, _, _, isCollected = C_MountJournal.GetMountInfoByID(lastMountID)
-        if not name or not isCollected then
-            lastMountID = nil
-            db.lastMountID = nil
-        end
+    local function validate(id)
+        if not id then return nil end
+        local name, _, _, _, _, _, _, _, _, _, isCollected = C_MountJournal.GetMountInfoByID(id)
+        if name and isCollected then return id end
+        return nil
     end
-    if fallbackMountID then
-        local name, _, _, _, _, _, _, _, _, _, isCollected = C_MountJournal.GetMountInfoByID(fallbackMountID)
-        if not name or not isCollected then
-            fallbackMountID = nil
-            db.fallbackMountID = nil
-        end
+    lastMountID = validate(lastMountID)
+    db.lastMountID = lastMountID
+    lastFlyingMountID = validate(lastFlyingMountID)
+    db.lastFlyingMountID = lastFlyingMountID
+    lastGroundMountID = validate(lastGroundMountID)
+    db.lastGroundMountID = lastGroundMountID
+    fallbackMountID = validate(fallbackMountID)
+    db.fallbackMountID = fallbackMountID
+end
+
+-- One-time seed for users upgrading from 1.0.x: classify the legacy lastMountID
+-- into the flying or ground slot. Runs after validation; if the journal has no
+-- type data yet (mountTypeID nil) nothing is written and it retries next login.
+local function MigrateLegacyLastMount()
+    if not lastMountID then return end
+    if lastFlyingMountID or lastGroundMountID then return end
+    local _, _, _, _, mountTypeID = C_MountJournal.GetMountInfoExtraByID(lastMountID)
+    if not mountTypeID then return end
+    if FLYING_MOUNT_TYPES[mountTypeID] then
+        lastFlyingMountID = lastMountID
+        db.lastFlyingMountID = lastMountID
+    else
+        lastGroundMountID = lastMountID
+        db.lastGroundMountID = lastMountID
     end
 end
 
@@ -362,6 +457,22 @@ local function CreateOptionsPanel()
     statusLabel:SetText("Last mount:")
     local statusValue = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
     statusValue:SetPoint("LEFT", statusLabel, "RIGHT", 6, 0)
+    yOff = yOff - 24
+
+    -- Status: last flying mount
+    local flyLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    flyLabel:SetPoint("TOPLEFT", INDENT, yOff)
+    flyLabel:SetText("Last flying:")
+    local flyValue = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    flyValue:SetPoint("LEFT", flyLabel, "RIGHT", 6, 0)
+    yOff = yOff - 24
+
+    -- Status: last ground mount
+    local groundLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    groundLabel:SetPoint("TOPLEFT", INDENT, yOff)
+    groundLabel:SetText("Last ground:")
+    local groundValue = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    groundValue:SetPoint("LEFT", groundLabel, "RIGHT", 6, 0)
     yOff = yOff - 24
 
     -----------------------------------------------------------------------
@@ -432,6 +543,7 @@ local function CreateOptionsPanel()
         local mountID = FindMountByName(text)
         if mountID then
             blacklist[mountID] = true
+            ClearTrackedMount(mountID)
             blEditBox:SetText("")
             RefreshPanel()
         else
@@ -448,6 +560,8 @@ local function CreateOptionsPanel()
 
     -- Store references for refresh
     panel._statusValue = statusValue
+    panel._flyValue = flyValue
+    panel._groundValue = groundValue
     panel._fbValue = fbValue
     panel._blListAnchor = blListAnchor
 
@@ -493,6 +607,12 @@ local function CreateOptionsPanel()
         -- Status
         local lastName = GetMountName(lastMountID)
         statusValue:SetText(lastName and (lastName .. "  (ID: " .. (GetMountSpellID(lastMountID) or "?") .. ")") or "None")
+
+        local flyName = GetMountName(lastFlyingMountID)
+        flyValue:SetText(flyName and (flyName .. "  (ID: " .. (GetMountSpellID(lastFlyingMountID) or "?") .. ")") or "None")
+
+        local groundName = GetMountName(lastGroundMountID)
+        groundValue:SetText(groundName and (groundName .. "  (ID: " .. (GetMountSpellID(lastGroundMountID) or "?") .. ")") or "None")
 
         -- Fallback
         local fbName = GetMountName(fallbackMountID)
@@ -549,6 +669,7 @@ frame:SetScript("OnEvent", function(self, event, ...)
         end
     elseif event == "PLAYER_LOGIN" then
         ValidateStoredMounts()
+        MigrateLegacyLastMount()
         RegisterSlashCommands()
     elseif event == "COMPANION_UPDATE" then
         OnCompanionUpdate()

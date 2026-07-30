@@ -15,6 +15,7 @@ Drag it to your action bar. That's it — clicking it summons your last used mou
 ## Features
 
 - **Auto-tracking** — detects your mount the moment you use it, no configuration needed
+- **Flying & ground aware** — remembers your last flying mount and last ground mount separately and summons the one that fits where you are
 - **Fallback mount** — set a default mount for when no last mount is recorded (e.g. after a fresh install)
 - **Blacklist** — prevent specific mounts from being tracked as your "last mount"
 - **Options panel** — configure everything from ESC > Options > AddOns > LastMount
@@ -34,9 +35,9 @@ Drag it to your action bar. That's it — clicking it summons your last used mou
 
 ## How It Works
 
-When you mount up, LastMount saves that mount's ID. Next time you use the macro, it summons that exact mount. If the mount is no longer collected, it falls back to your configured fallback mount, or random mount (ID 0) if no fallback is set.
+When you mount up, LastMount saves that mount's ID — flying and ground mounts are remembered separately. When you use the macro, it checks whether the area allows flying (steady flight or skyriding) and summons your last flying mount there, or your last ground mount everywhere else. If the matching slot is empty, it falls back to your configured fallback mount, then your last used mount of any type, then a random favorite.
 
-Blacklisted mounts are ignored by the tracker — useful if you occasionally use a mount you don't want as your default (e.g. a slow or situational mount).
+Blacklisted mounts are ignored by the tracker, and blacklisting a mount also clears it from the remembered slots — useful if you occasionally use a mount you don't want as your default (e.g. a slow or situational mount).
 
 ## Lightweight
 
