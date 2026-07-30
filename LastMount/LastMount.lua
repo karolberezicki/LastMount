@@ -9,6 +9,7 @@ local lastFlyingMountID
 local lastGroundMountID
 local fallbackMountID
 local blacklist
+local noFlyZones
 local mountButton
 local optionsCategory
 
@@ -25,6 +26,7 @@ local DB_DEFAULTS = {
     lastGroundMountID = nil,
     fallbackMountID = nil,
     blacklist = {},
+    noFlyZones = {}, -- user no-fly zones: uiMapID -> zone name
 }
 
 -- mountTypeIDs that can fly (5th return of C_MountJournal.GetMountInfoExtraByID).
@@ -39,6 +41,62 @@ local FLYING_MOUNT_TYPES = {
     [436] = true, -- flying + aquatic (Wondrous Wavewhisker)
 }
 
+-- Explicit flyability overrides keyed by instanceID (select(8, GetInstanceInfo()),
+-- i.e. the Map.db2 ID). Checked first: an entry here beats every other rule.
+-- false = IsFlyableArea() wrongly reports true (world-type instances built on
+-- flyable terrain); true = IsFlyableArea() wrongly reports false or is flaky.
+-- Korthia CANNOT go here: it shares world instance 2222 with all the flyable
+-- Shadowlands zones — that is what NO_FLY_MAPS below is for.
+local INSTANCE_FLYABLE_OVERRIDE = {
+    -- Legion class halls (flyable-terrain copies)
+    [1107] = false, -- Dreadscar Rift (Warlock)
+    [1469] = false, -- Heart of Azeroth (Shaman)
+    [1479] = false, -- Skyhold (Warrior)
+    [1514] = false, -- The Wandering Isle (Monk)
+    [1519] = false, -- The Fel Hammer (Demon Hunter)
+    -- World-type instances where IsFlyableArea() lies true
+    [1191] = false, -- Ashran
+    [1265] = false, -- Tanaan Jungle intro
+    [1463] = false, -- Helheim exterior
+    [1669] = false, -- Argus
+    [1750] = false, -- Azuremyst Isle (7.3 intro)
+    [2275] = false, -- Lesser Vision of the Vale of Eternal Twilight
+    [2364] = false, -- The Maw (instanced intro)
+    [2456] = false, -- The Maw (instanced questing variant)
+    [3047] = false, -- Val (Midnight)
+    [3075] = false, -- Naigtal (Midnight)
+    -- IsFlyableArea() wrongly false / flaky
+    [2512] = true,  -- Grand Time Adventure
+    [2662] = true,  -- The Dawnbreaker (flying dungeon; API lies after /reload)
+}
+
+-- No-fly uiMapIDs, matched by walking the C_Map.GetBestMapForUnit("player")
+-- parent chain (child -> parentMapID -> ...). An entry therefore also covers
+-- every descendant map: 1543 The Maw chain-covers Korthia (1961 -> 1543).
+-- INVARIANT: never add a map that has flyable descendant maps.
+-- Val/Naigtal appear BOTH here and above deliberately: they exist as
+-- standalone instances (instanceIDs 3047/3075) AND as uiMaps parented under
+-- flyable Voidstorm (2405).
+local NO_FLY_MAPS = {
+    [1543] = true, -- The Maw (covers Korthia and Torghast via parent chain)
+    [1961] = true, -- Korthia (explicit, belt and braces)
+    [1670] = true, -- Oribos: Ring of Fates
+    [1671] = true, -- Oribos: Ring of Transference
+    [1672] = true, -- Oribos: The Enclave
+    [1673] = true, -- Oribos: The Crucible
+    [2346] = true, -- Undermine
+    [2374] = true, -- Undermine (interior)
+    [2369] = true, -- Siren Isle
+    [2599] = true, -- Val
+    [2622] = true, -- Val
+    [2600] = true, -- Naigtal
+    [2623] = true, -- Naigtal
+    [2646] = true, -- Naigtal
+    [2585] = true, -- Ritual Site terrain copy (Broken Throne / Zul'Aman)
+    [2594] = true, -- Ritual Site terrain copy (Daggerspine Point / Eversong)
+    [2598] = true, -- Ritual Site terrain copy (generic)
+}
+
 local function InitDB()
     if not LastMountDB then
         LastMountDB = {}
@@ -51,12 +109,16 @@ local function InitDB()
     if type(LastMountDB.blacklist) ~= "table" then
         LastMountDB.blacklist = {}
     end
+    if type(LastMountDB.noFlyZones) ~= "table" then
+        LastMountDB.noFlyZones = {}
+    end
     db = LastMountDB
     lastMountID = db.lastMountID
     lastFlyingMountID = db.lastFlyingMountID
     lastGroundMountID = db.lastGroundMountID
     fallbackMountID = db.fallbackMountID
     blacklist = db.blacklist
+    noFlyZones = db.noFlyZones
 end
 
 ---------------------------------------------------------------------------
@@ -156,13 +218,47 @@ end
 -- Mount Button
 ---------------------------------------------------------------------------
 
--- Steady flight OR skyriding. IsAdvancedFlyableArea() returns true indoors, so
--- it is gated on IsOutdoors(); IsFlyableArea() needs no such guard because the
--- game blocks mounting indoors anyway. No riding-skill check: a flying mount
--- summoned by a non-flyer simply walks.
+-- Decide whether the flying slot should be summoned here. Layered; first
+-- match wins:
+--   1. INSTANCE_FLYABLE_OVERRIDE — explicit true/false per instanceID.
+--   2. Scenario instances are never flyable (Ritual Sites, Torghast, delves,
+--      Horrific Visions...). No known scenario allows flying; if one ever
+--      does, add a true override to INSTANCE_FLYABLE_OVERRIDE.
+--   3. Built-in NO_FLY_MAPS / user db.noFlyZones, matched by walking the
+--      uiMap parent chain (covers Korthia: 1961 -> 1543 The Maw).
+--   4. IsFlyableArea() — the actual permission bit. Since the TWW pre-patch,
+--      IsAdvancedFlyableArea() answers "is skyriding the flight STYLE here"
+--      and is true even in no-fly zones like Korthia; it must never be OR'd
+--      into a permission check. IsFlyableArea() is already false indoors.
+-- No riding-skill check: a flying mount summoned by a non-flyer simply walks.
+-- Returns verdict plus the deciding layer (for the /lastmount nofly diagnostic).
 local function CanFlyHere()
-    if IsFlyableArea() then return true end
-    return IsAdvancedFlyableArea() and IsOutdoors()
+    local _, instanceType, _, _, _, _, _, instanceID = GetInstanceInfo()
+
+    local override = INSTANCE_FLYABLE_OVERRIDE[instanceID]
+    if override ~= nil then
+        return override, "instance override (" .. instanceID .. ")"
+    end
+
+    if instanceType == "scenario" then
+        return false, "scenario instance"
+    end
+
+    local mapID = C_Map.GetBestMapForUnit("player")
+    local hops = 0
+    while mapID and mapID > 0 and hops < 10 do
+        if NO_FLY_MAPS[mapID] then
+            return false, "built-in no-fly zone (mapID " .. mapID .. ")"
+        end
+        if noFlyZones and noFlyZones[mapID] then
+            return false, "user no-fly zone (mapID " .. mapID .. ")"
+        end
+        local info = C_Map.GetMapInfo(mapID)
+        mapID = info and info.parentMapID
+        hops = hops + 1
+    end
+
+    return IsFlyableArea(), "IsFlyableArea()"
 end
 
 local function CreateMountButton()
@@ -234,6 +330,11 @@ local function ShowStatus()
         for _ in pairs(blacklist) do blCount = blCount + 1 end
     end
     print("  Blacklisted: |cffffff00" .. blCount .. "|r mount(s)")
+    local nfCount = 0
+    if noFlyZones then
+        for _ in pairs(noFlyZones) do nfCount = nfCount + 1 end
+    end
+    print("  No-fly zones: |cffffff00" .. nfCount .. "|r user zone(s)")
     print("  Macro: |cffffff00/click LastMountButton|r")
 end
 
@@ -332,6 +433,104 @@ local function ListBlacklist()
     end
 end
 
+local function AddNoFlyZone()
+    local mapID = C_Map.GetBestMapForUnit("player")
+    if not mapID or mapID == 0 then
+        print("|cff00ccffLastMount|r: Cannot determine the current zone; try again in a moment.")
+        return
+    end
+    if NO_FLY_MAPS[mapID] then
+        print("|cff00ccffLastMount|r: This zone is already on LastMount's built-in no-fly list.")
+        return
+    end
+    if noFlyZones[mapID] then
+        print("|cff00ccffLastMount|r: |cff00ff00" .. noFlyZones[mapID] .. "|r is already in your no-fly list.")
+        return
+    end
+    local info = C_Map.GetMapInfo(mapID)
+    local name = (info and info.name) or ("Map " .. mapID)
+    noFlyZones[mapID] = name
+    print("|cff00ccffLastMount|r: Added |cff00ff00" .. name .. "|r (mapID " .. mapID .. ") to no-fly zones. The ground mount will be used here.")
+end
+
+local function RemoveNoFlyZone(input)
+    local mapID
+    if input == "" then
+        mapID = C_Map.GetBestMapForUnit("player")
+        if not mapID or not noFlyZones[mapID] then
+            if mapID and NO_FLY_MAPS[mapID] then
+                print("|cff00ccffLastMount|r: This zone is on LastMount's built-in no-fly list and cannot be removed.")
+            else
+                print("|cff00ccffLastMount|r: The current zone is not in your no-fly list.")
+            end
+            return
+        end
+    else
+        local num = tonumber(input)
+        if num and noFlyZones[num] then
+            mapID = num
+        else
+            local search = input:lower()
+            local substringMatch
+            for id, name in pairs(noFlyZones) do
+                local lower = name:lower()
+                if lower == search then
+                    mapID = id
+                    break
+                elseif not substringMatch and lower:find(search, 1, true) then
+                    substringMatch = id
+                end
+            end
+            mapID = mapID or substringMatch
+        end
+        if not mapID then
+            print("|cff00ccffLastMount|r: No no-fly zone found matching \"" .. input .. "\".")
+            return
+        end
+    end
+    local name = noFlyZones[mapID]
+    noFlyZones[mapID] = nil
+    print("|cff00ccffLastMount|r: Removed |cff00ff00" .. name .. "|r from no-fly zones.")
+end
+
+local function ListNoFlyZones()
+    local count = 0
+    for mapID, name in pairs(noFlyZones) do
+        print("  |cff00ff00" .. name .. "|r (mapID " .. mapID .. ")")
+        count = count + 1
+    end
+    if count == 0 then
+        print("|cff00ccffLastMount|r: No user no-fly zones. Built-in no-fly zones are handled automatically.")
+    else
+        print("|cff00ccffLastMount|r: " .. count .. " user no-fly zone(s).")
+    end
+end
+
+local function ShowNoFlyDiagnostic()
+    local instName, instanceType, _, _, _, _, _, instanceID = GetInstanceInfo()
+    local mapID = C_Map.GetBestMapForUnit("player")
+    local mapInfo = mapID and C_Map.GetMapInfo(mapID)
+    local zoneName = (mapInfo and mapInfo.name) or "Unknown"
+
+    -- uiMap parent chain, e.g. "1961 > 1543 > 1550 > 946"
+    local chain
+    local m, hops = mapID, 0
+    while m and m > 0 and hops < 10 do
+        chain = chain and (chain .. " > " .. m) or tostring(m)
+        local info = C_Map.GetMapInfo(m)
+        m = info and info.parentMapID
+        hops = hops + 1
+    end
+
+    local canFly, reason = CanFlyHere()
+
+    print("|cff00ccffLastMount|r zone diagnostic:")
+    print("  Zone: |cff00ff00" .. zoneName .. "|r (mapID " .. tostring(mapID) .. ", chain " .. (chain or "?") .. ")")
+    print("  Instance: " .. tostring(instName) .. " (instanceID " .. tostring(instanceID) .. ", type " .. tostring(instanceType) .. ")")
+    print("  IsFlyableArea: " .. tostring(IsFlyableArea()) .. "  IsAdvancedFlyableArea: " .. tostring(IsAdvancedFlyableArea()))
+    print("  Verdict: " .. (canFly and "|cff00ff00flying|r" or "|cffffff00ground|r") .. " slot — decided by " .. reason)
+end
+
 local function PrintUsage()
     print("|cff00ccffLastMount|r usage:")
     print("  |cffffff00/lastmount|r — open options panel")
@@ -341,6 +540,10 @@ local function PrintUsage()
     print("  |cffffff00/lastmount blacklist add <name|id>|r — blacklist a mount")
     print("  |cffffff00/lastmount blacklist remove <name|id>|r — remove from blacklist")
     print("  |cffffff00/lastmount blacklist list|r — show blacklisted mounts")
+    print("  |cffffff00/lastmount nofly|r — diagnose flyability of the current zone")
+    print("  |cffffff00/lastmount nofly add|r — force ground mount in the current zone")
+    print("  |cffffff00/lastmount nofly remove [name|mapID]|r — unmark a zone (default: current)")
+    print("  |cffffff00/lastmount nofly list|r — show your no-fly zones")
 end
 
 local function RegisterSlashCommands()
@@ -383,6 +586,23 @@ local function RegisterSlashCommands()
                 RemoveFromBlacklist(strtrim(arg or ""))
             elseif sub == "list" then
                 ListBlacklist()
+            else
+                PrintUsage()
+            end
+        elseif cmd == "nofly" then
+            rest = strtrim(rest or "")
+            local sub, arg = rest:match("^(%S+)%s*(.*)")
+            if not sub then
+                ShowNoFlyDiagnostic()
+                return
+            end
+            sub = sub:lower()
+            if sub == "add" then
+                AddNoFlyZone()
+            elseif sub == "remove" then
+                RemoveNoFlyZone(strtrim(arg or ""))
+            elseif sub == "list" then
+                ListNoFlyZones()
             else
                 PrintUsage()
             end
@@ -558,6 +778,31 @@ local function CreateOptionsPanel()
     blListAnchor:SetPoint("TOPLEFT", INDENT, yOff)
     blListAnchor:SetSize(400, 1)
 
+    -----------------------------------------------------------------------
+    -- No-fly zones section (repositioned below the blacklist rows on refresh)
+    -----------------------------------------------------------------------
+    local nfSection = CreateFrame("Frame", nil, panel)
+    nfSection:SetSize(400, 54)
+    nfSection:SetPoint("TOPLEFT", blListAnchor, "TOPLEFT", 0, -12) -- placeholder; RefreshPanel repositions
+
+    local nfHeader = nfSection:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    nfHeader:SetPoint("TOPLEFT", 0, 0)
+    nfHeader:SetText("No-fly Zones")
+
+    local nfAddBtn = CreateFrame("Button", nil, nfSection, "UIPanelButtonTemplate")
+    nfAddBtn:SetPoint("TOPLEFT", 0, -22)
+    nfAddBtn:SetSize(140, 22)
+    nfAddBtn:SetText("Add Current Zone")
+    nfAddBtn:SetScript("OnClick", function()
+        AddNoFlyZone()
+        RefreshPanel()
+    end)
+
+    -- Container for no-fly zone rows (rebuilt on refresh)
+    local nfListAnchor = CreateFrame("Frame", nil, nfSection)
+    nfListAnchor:SetPoint("TOPLEFT", 0, -52)
+    nfListAnchor:SetSize(400, 1)
+
     -- Store references for refresh
     panel._statusValue = statusValue
     panel._flyValue = flyValue
@@ -636,6 +881,25 @@ local function CreateOptionsPanel()
             end)
 
             rowY = rowY - 22
+        end
+
+        -- Reposition the no-fly section below the last blacklist row
+        nfSection:ClearAllPoints()
+        nfSection:SetPoint("TOPLEFT", blListAnchor, "TOPLEFT", 0, rowY - 12)
+
+        -- Build no-fly zone rows from the same row pool
+        local nfY = 0
+        for mapID, zoneName in pairs(noFlyZones) do
+            local row = AcquireRow(nfListAnchor)
+            row:SetPoint("TOPLEFT", 0, nfY)
+            row._nameStr:SetText(zoneName .. "  (mapID " .. mapID .. ")")
+
+            row._removeBtn:SetScript("OnClick", function()
+                noFlyZones[mapID] = nil
+                RefreshPanel()
+            end)
+
+            nfY = nfY - 22
         end
     end
 
