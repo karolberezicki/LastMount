@@ -2,7 +2,7 @@
 
 Newest first. The CurseForge file changelogs are one-liners or empty, so these entries are written from the commit history and the released files themselves. Dates are CurseForge upload dates.
 
-## 1.2.1 (unreleased)
+## 1.2.1 (2026-12-02)
 
 - Updated for WoW 12.1.7.
 - Fixed several flying mounts being remembered as ground mounts: after riding one, the button summoned it in no-fly zones and summoned an older flying mount where you can fly. Affected mounts include the Dragon Isles drakes (Renewed Proto-Drake, Highland Drake, Windborne Velocidrake, Cliffside Wylderdrake, Winding Slitherdrake, Grotto Netherwing Drake, Flourishing Whimsydrake), Red Flying Cloud, Golden Discus, Mogu Hazeblazer, Sky Surfer, the Goblin Waveshredders, Voidmancer's Starcarver, Charming Courier, Scorching Valor, Voyaging Wilderling and Otterworldly Ottuk Carrier.
