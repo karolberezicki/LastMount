@@ -1,8 +1,8 @@
-## Interface: 120007, 120100
+## Interface: 120107
 ## Title: LastMount
 ## Notes: Tracks your last used flying and ground mounts and resummons the right one via /click LastMountButton
 ## Author: Senoy
-## Version: 1.2.0
+## Version: 1.2.1
 ## IconTexture: Interface\Icons\Ability_Mount_RidingHorse
 ## SavedVariables: LastMountDB
 

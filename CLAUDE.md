@@ -24,7 +24,8 @@ Single-file Lua addon (`LastMount.lua`) with no external dependencies.
 - Internal logic uses **mount journal IDs** (for `SummonByID`, `GetMountInfoByID`)
 - User-facing displays show **spell IDs** (matches Wowhead URLs)
 - `C_MountJournal.GetMountInfoByID` returns: name(1), spellID(2), icon(3), isActive(4), isUsable(5), sourceType(6), isFavorite(7), ..., isCollected(11)
-- `C_MountJournal.GetMountInfoExtraByID` returns mountTypeID as 5th value; flying-capable type IDs live in `FLYING_MOUNT_TYPES` (242/247/248/402/424/436) — new flying types Blizzard adds must be appended there
+- `C_MountJournal.GetMountInfoExtraByID` returns mountTypeID as 5th value (= `Mount.db2` MountTypeID); flying-capable type IDs live in `FLYING_MOUNT_TYPES` — new flying types Blizzard adds must be appended there
+- The wiki's mountTypeID list is stale (misses 426 drakes, 437 discs/clouds, 444, 445...). Re-derive per patch from wago.tools DB2 CSVs (`/db2/<Table>/csv?build=<x.y.z.build>`): `Mount` (MountTypeID per mount) → `MountType` (Capability_0..23) → `MountCapability`. A type is flying when a capability has flag 0x2, `ReqMapID = -1`, and a flight speed (`FlightCapabilityID > 0` for skyriding, or `ReqRidingSkill` 225/300/375 for steady flight). Capabilities with `ReqMapID` 1718 are Nazjatar underwater, not flight
 
 ### Flyability detection
 - **`IsAdvancedFlyableArea()` reports flight *style* (skyriding terrain), NOT permission** — since the TWW pre-patch it is true even in no-fly zones (Korthia). Never OR it into a permission check. `IsFlyableArea()` is the permission bit and is already false indoors.
@@ -50,5 +51,6 @@ Single-file Lua addon (`LastMount.lua`) with no external dependencies.
 - `/lastmount nofly add|remove|list` — user no-fly zone management (add/remove default to the current zone)
 
 ## Files
-- `LastMount.toc` — addon metadata, Interface: 120007, 120100 (12.0.7 + 12.1.0)
+- `LastMount.toc` — addon metadata, Interface: 120107 (12.1.7)
 - `LastMount.lua` — all logic in one file
+- `assets/CHANGELOG.md` — the single changelog for all releases, newest first, dated with the CurseForge upload date. Every version bump gets an entry, written for players. The unreleased version is headed `(unreleased)` until it is uploaded

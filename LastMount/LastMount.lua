@@ -30,15 +30,30 @@ local DB_DEFAULTS = {
 }
 
 -- mountTypeIDs that can fly (5th return of C_MountJournal.GetMountInfoExtraByID).
--- Everything else (230 ground, 231/232/254/269 aquatic, 241/284/398/407/408/412)
--- is treated as ground here. New flying types Blizzard adds must be appended.
+-- Derived from the MountType + MountCapability DB2 tables (12.1.7.71240): a type
+-- is flying when a capability gives it flight speed (steady flight or skyriding)
+-- outside a single map. Everything else (230/291 ground, 231/232/254/269/412
+-- aquatic, 241/284/408/447/478 special) is treated as ground here.
+-- New flying types Blizzard adds must be appended.
 local FLYING_MOUNT_TYPES = {
-    [242] = true, -- Swift Spectral Gryphon (hidden)
-    [247] = true, -- Red Flying Cloud
+    [242] = true, -- Swift Spectral mounts (hidden, used while dead)
+    [247] = true, -- legacy Red Flying Cloud type (the cloud moved to 437)
     [248] = true, -- most steady-flight mounts
+    [398] = true, -- Kua'fon's Harness type (no mounts left on it)
     [402] = true, -- skyriding only
+    [407] = true, -- flying + aquatic (Otterworldly Ottuk Carrier)
+    [409] = true, -- Soar
+    [411] = true, -- Whelpling
     [424] = true, -- skyriding + steady flight (majority post-TWW)
+    [426] = true, -- Dragon Isles drakes (Renewed Proto-Drake, Highland Drake...)
+    [430] = true, -- Whelpling
+    [435] = true, -- Soar
     [436] = true, -- flying + aquatic (Wondrous Wavewhisker)
+    [437] = true, -- Red Flying Cloud, Golden Discus, Sky Surfer, Waveshredders
+    [442] = true, -- Soar
+    [444] = true, -- Charming Courier, Scorching Valor
+    [445] = true, -- Voyaging Wilderling
+    [446] = true, -- Unstable Rocket (skyriding variant)
 }
 
 -- Explicit flyability overrides keyed by instanceID (select(8, GetInstanceInfo()),
